@@ -53,7 +53,7 @@ const CATEGORIES = {
     keywords: ['ifood', 'ifd*', 'rappi', 'ze delivery', 'zedelivery', 'mcdonald', 'bk ', 'burger', 'outback', 'madero',
       'habibs', 'subway', 'pizza', 'sushi', 'restaurante', 'restaurant', 'lanchonete', 'padaria', 'panificadora', 'cafe',
       'cafeteria', 'starbucks', 'acai', 'sorvete', 'churrascaria', 'bar ', 'boteco', 'doceria', 'confeitaria',
-      'coco bambu', 'spoleto', 'lanches', 'pastel', 'hamburg']
+      'coco bambu', 'spoleto', 'lanches', 'pastel', 'hamburg', 'cacau show', 'alimentos', 'alimentaca']
   },
   supermercado: {
     id: 'supermercado', name: 'Supermercado', color: '#099250',
@@ -84,7 +84,7 @@ const CATEGORIES = {
   },
   saude: {
     id: 'saude', name: 'Saúde e bem-estar', color: '#06aed4',
-    keywords: ['drogasil', 'droga raia', 'drogaria', 'farmacia', 'pague menos', 'panvel', 'ultrafarma', 'araujo',
+    keywords: ['drogasil', 'droga raia', 'drogal', 'drogaria', 'farmacia', 'pague menos', 'panvel', 'ultrafarma', 'araujo',
       'nissei', 'hospital', 'clinica', 'laboratorio', 'fleury', 'unimed', 'amil', 'sulamerica', 'consulta', 'odonto',
       'dentista', 'psicolog', 'smartfit', 'smart fit', 'bluefit', 'gympass', 'wellhub', 'totalpass', 'academia']
   },
@@ -102,7 +102,7 @@ const CATEGORIES = {
   },
   pix: {
     id: 'pix', name: 'Pix no crédito e transferências', color: '#15b79e',
-    keywords: ['pix no credito', 'pix credito', 'pix parcelado', 'transferencia']
+    keywords: ['pix no credito', 'pix credito', 'pix parcelado', 'transferencia', 'limite convertido', 'conversao limite']
   },
   taxas: {
     id: 'taxas', name: 'Juros, multas e tarifas', color: '#c01048',
@@ -111,13 +111,14 @@ const CATEGORIES = {
   },
   parcfatura: {
     id: 'parcfatura', name: 'Parcelamento de fatura', color: '#912018',
-    keywords: ['parcelamento de fatura', 'parcelamento fatura', 'financiamento de fatura', 'refinanciamento']
+    keywords: ['parcelamento de fatura', 'parcelamento fatura', 'financiamento de fatura', 'refinanciamento',
+      'renegociacao', 'renegociacao de pendencias']
   },
   outros: { id: 'outros', name: 'Outros', color: '#98a2b3', keywords: [] }
 };
 
 // Verificadas antes das demais (ex.: "Multa de atraso do Pix para UBER" é tarifa, não transporte)
-const PRIORITY_CATEGORIES = ['parcfatura', 'taxas', 'pix'];
+const PRIORITY_CATEGORIES = ['taxas', 'parcfatura', 'pix'];
 const NON_PURCHASE_CATEGORIES = ['parcfatura', 'taxas'];
 
 const SUBSCRIPTION_KEYWORDS = ['netflix', 'spotify', 'amazon prime', 'prime canais', 'disney', 'hbo max', 'max.com',
@@ -197,10 +198,17 @@ function ensurePeopleList() {
 ensurePeopleList();
 
 
+const toCents = v => Math.round((Number(v) || 0) * 100);
+const fromCents = c => Math.round(c) / 100;
+const roundMoney = v => fromCents(toCents(v));
+const sumMoney = (arr, fn = x => x) => fromCents(arr.reduce((s, item) => s + toCents(fn(item)), 0));
+const hasRealFitId = fitId => Boolean(fitId && !/^(tx|sample)-/i.test(fitId));
+
 const BRL = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const BRL_COMPACT = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', notation: 'compact', maximumFractionDigits: 1 });
 const fmtBRL = v => BRL.format(v || 0);
 const fmtCompact = v => BRL_COMPACT.format(v || 0);
+const fmtDonutTotal = v => (Math.abs(v || 0) >= 10000 ? fmtCompact(v) : fmtBRL(v));
 const fmtPct = v => `${(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
 
 function fmtDate(d) {
@@ -290,11 +298,41 @@ function parseOfxDate(raw) {
   return null;
 }
 
+function decodeXmlEntities(str) {
+  if (!str || !str.includes('&')) return str || '';
+  return str
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#39;/gi, "'")
+    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(parseInt(code, 10)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+function parseOfxAmount(raw) {
+  let s = String(raw || '').replace(/R\$/gi, '').replace(/\s+/g, '').trim();
+  if (!s) return NaN;
+  const lastComma = s.lastIndexOf(',');
+  const lastDot = s.lastIndexOf('.');
+  if (lastComma >= 0 && lastDot >= 0) {
+    if (lastComma > lastDot) {
+      s = s.replace(/\./g, '').replace(',', '.');
+    } else {
+      s = s.replace(/,/g, '');
+    }
+  } else if (lastComma >= 0) {
+    s = s.replace(',', '.');
+  }
+  const v = parseFloat(s);
+  return Number.isFinite(v) ? roundMoney(v) : NaN;
+}
+
 function extractTag(block, tag) {
   const xml = block.match(new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, 'i'));
-  if (xml) return xml[1].trim();
+  if (xml) return decodeXmlEntities(xml[1].trim());
   const sgml = block.match(new RegExp(`<${tag}>([^<\\r\\n]+)`, 'i'));
-  return sgml ? sgml[1].trim() : '';
+  return sgml ? decodeXmlEntities(sgml[1].trim()) : '';
 }
 
 async function decodeFile(file) {
@@ -313,7 +351,7 @@ function parseOfx(content) {
   let ledgerBalance = null;
   const lb = content.match(/<LEDGERBAL>([\s\S]*?)(<\/LEDGERBAL>|<AVAILBAL>|<\/CCSTMTRS>|<\/STMTRS>)/i);
   if (lb) {
-    const v = parseFloat(extractTag(lb[1], 'BALAMT').replace(',', '.'));
+    const v = parseOfxAmount(extractTag(lb[1], 'BALAMT'));
     if (!isNaN(v)) ledgerBalance = v;
   }
 
@@ -323,12 +361,13 @@ function parseOfx(content) {
     const name = extractTag(block, 'NAME');
     let description = memo || name || 'Lançamento sem descrição';
     if (name && memo && !normalizeText(memo).includes(normalizeText(name))) description = `${name} - ${memo}`;
+    const amt = parseOfxAmount(extractTag(block, 'TRNAMT'));
     return {
       idx,
       fitId: extractTag(block, 'FITID') || `tx-${idx}`,
       trnType: extractTag(block, 'TRNTYPE').toUpperCase(),
       date: parseOfxDate(extractTag(block, 'DTPOSTED')) || new Date(),
-      rawAmount: parseFloat(extractTag(block, 'TRNAMT').replace(',', '.')) || 0,
+      rawAmount: isNaN(amt) ? 0 : amt,
       description: description.replace(/\s+/g, ' ').trim()
     };
   });
@@ -393,9 +432,25 @@ function saveStatements() {
   }
 }
 
+function findMatchingStatementIndex(statements, stmt) {
+  const exactIdx = statements.findIndex(s => s.id === stmt.id);
+  if (exactIdx >= 0) return exactIdx;
+  if (!stmt.account) return -1;
+  const orgKey = normalizeText(stmt.org);
+  const acctKey = String(stmt.account);
+  const startKey = ymd(stmt.startDate);
+  const fileKey = normalizeText(stmt.fileName);
+  const refMonth = monthKey(stmt.refDate);
+  return statements.findIndex(s => {
+    if (normalizeText(s.org) !== orgKey || String(s.account || '') !== acctKey) return false;
+    if (ymd(s.startDate) === startKey) return true;
+    return Boolean(fileKey && normalizeText(s.fileName) === fileKey && monthKey(s.refDate) === refMonth);
+  });
+}
+
 function loadStatements() {
   const raw = readJSON(STORAGE_KEY, []);
-  return raw.map(s => ({
+  const parsed = raw.map(s => ({
     ...s,
     startDate: new Date(s.startDate),
     endDate: new Date(s.endDate),
@@ -403,6 +458,16 @@ function loadStatements() {
     importedAt: new Date(s.importedAt || Date.now()),
     items: s.items.map(i => ({ ...i, date: new Date(i.date) }))
   }));
+  const deduped = [];
+  for (const stmt of parsed) {
+    const idx = findMatchingStatementIndex(deduped, stmt);
+    if (idx >= 0) {
+      if (stmt.importedAt >= deduped[idx].importedAt) deduped[idx] = stmt;
+    } else {
+      deduped.push(stmt);
+    }
+  }
+  return deduped;
 }
 
 // ---------------------------------------------------------------------------
@@ -443,49 +508,255 @@ function detectCategory(desc, merchantKey) {
 
 function buildTransactions(stmt) {
   const label = monthLabel(stmt.refDate);
-  const list = stmt.items
-    .filter(i => Math.abs(i.rawAmount) >= 0.005)
-    .map(item => {
-      const norm = normalizeText(item.description);
-      const raw = state.invertSigns ? -item.rawAmount : item.rawAmount;
-      let kind = 'EXPENSE';
-      if (PAYMENT_KEYWORDS.some(k => norm.includes(k))) kind = 'PAYMENT';
-      else if (CARRYOVER_KEYWORDS.some(k => norm.includes(k))) kind = 'CARRYOVER';
-      else if (REFUND_KEYWORDS.some(k => norm.includes(k)) || raw > 0) kind = 'REFUND';
+  const rawItems = stmt.items.map(item => {
+    const raw = state.invertSigns ? -roundMoney(item.rawAmount) : roundMoney(item.rawAmount);
+    const cents = toCents(raw);
+    const norm = normalizeText(item.description);
+    let kind = 'EXPENSE';
+    if (PAYMENT_KEYWORDS.some(k => norm.includes(k))) kind = 'PAYMENT';
+    else if (CARRYOVER_KEYWORDS.some(k => norm.includes(k))) kind = 'CARRYOVER';
+    else if (REFUND_KEYWORDS.some(k => norm.includes(k)) || cents > 0 || (cents === 0 && item.trnType === 'CREDIT')) {
+      kind = 'REFUND';
+    }
+    return {
+      item,
+      cents,
+      norm,
+      dateKey: ymd(item.date),
+      kind,
+      inst: kind === 'EXPENSE' ? detectInstallment(item.description) : null
+    };
+  });
 
-      const merchantKey = cleanMerchantKey(item.description);
-      const installment = kind === 'EXPENSE' ? detectInstallment(item.description) : null;
-      const categoryId = kind === 'EXPENSE' ? detectCategory(item.description, merchantKey) : 'outros';
-      const isSubscription = kind === 'EXPENSE' && !installment &&
-        (categoryId === 'assinaturas' || SUBSCRIPTION_KEYWORDS.some(k => norm.includes(k)));
-      const id = `${stmt.id}#${item.idx}`;
+  const lateFeeDates = new Set();
+  const maxInstallmentByFitId = {};
+  let rawNetCents = 0;
 
-      return {
-        id,
+  for (const e of rawItems) {
+    if (e.kind === 'EXPENSE') {
+      rawNetCents += Math.abs(e.cents);
+      if (CATEGORIES.taxas.keywords.some(k => e.norm.includes(k))) {
+        lateFeeDates.add(e.dateKey);
+      }
+      if (hasRealFitId(e.item.fitId) && e.inst) {
+        maxInstallmentByFitId[e.item.fitId] = Math.max(maxInstallmentByFitId[e.item.fitId] || 0, e.inst.current);
+      }
+    } else if (e.kind === 'REFUND') {
+      rawNetCents -= Math.abs(e.cents);
+    }
+  }
+
+  const officialCents = (stmt.ledgerBalance !== null && stmt.ledgerBalance !== undefined)
+    ? toCents(Math.abs(stmt.ledgerBalance))
+    : null;
+
+  // Pass 1: agrupa/deduplica entradas com mesmo FITID real + data + descrição + tipo
+  const orderedTokens = [];
+  const fitGroups = new Map();
+  for (const e of rawItems) {
+    if (hasRealFitId(e.item.fitId)) {
+      const key = `${e.item.fitId}|${e.dateKey}|${e.norm}|${e.kind}`;
+      if (!fitGroups.has(key)) {
+        const group = [];
+        fitGroups.set(key, group);
+        orderedTokens.push({ type: 'group', group });
+      }
+      fitGroups.get(key).push(e);
+    } else {
+      orderedTokens.push({ type: 'single', entry: e });
+    }
+  }
+
+  const pass1Entries = [];
+  for (const tok of orderedTokens) {
+    if (tok.type === 'single') {
+      if (tok.entry.cents !== 0) {
+        pass1Entries.push({
+          ...tok.entry,
+          idx: tok.entry.item.idx,
+          description: tok.entry.item.description,
+          mergedCount: 1,
+          mergedAmounts: null,
+          isLateFeeBundle: false
+        });
+      }
+      continue;
+    }
+
+    const group = tok.group;
+    if (group.length === 1) {
+      const e = group[0];
+      if (e.cents !== 0) {
+        pass1Entries.push({
+          ...e,
+          idx: e.item.idx,
+          description: e.item.description,
+          mergedCount: 1,
+          mergedAmounts: null,
+          isLateFeeBundle: false
+        });
+      }
+      continue;
+    }
+
+    const nonZero = group.filter(e => e.cents !== 0);
+    if (!nonZero.length) continue;
+
+    const first = nonZero[0];
+    const allIdenticalNonZero = nonZero.length === group.length && nonZero.every(e => e.cents === first.cents);
+    const isLateFeeSignal = first.kind === 'EXPENSE' && (
+      CATEGORIES.taxas.keywords.some(k => first.norm.includes(k)) ||
+      (first.inst && maxInstallmentByFitId[first.item.fitId] > first.inst.current) ||
+      (lateFeeDates.has(first.dateKey) && (!allIdenticalNonZero || /parcelamento|renegociac|fatura|atrasad|encarg/i.test(first.norm)))
+    );
+
+    if (allIdenticalNonZero && !isLateFeeSignal) {
+      const unitDelta = first.kind === 'EXPENSE' ? Math.abs(first.cents) : first.kind === 'REFUND' ? -Math.abs(first.cents) : 0;
+      const droppedDelta = unitDelta * (nonZero.length - 1);
+      let shouldDeduplicate = officialCents === null || unitDelta === 0;
+      if (officialCents !== null && unitDelta !== 0) {
+        const distBefore = Math.abs(officialCents - Math.max(0, rawNetCents));
+        const distAfter = Math.abs(officialCents - Math.max(0, rawNetCents - droppedDelta));
+        shouldDeduplicate = distAfter < distBefore;
+      }
+
+      if (shouldDeduplicate) {
+        rawNetCents -= droppedDelta;
+        pass1Entries.push({
+          ...first,
+          idx: first.item.idx,
+          description: first.item.description,
+          mergedCount: 1,
+          mergedAmounts: null,
+          isLateFeeBundle: false
+        });
+      } else {
+        for (const e of nonZero) {
+          pass1Entries.push({
+            ...e,
+            idx: e.item.idx,
+            description: e.item.description,
+            mergedCount: 1,
+            mergedAmounts: null,
+            isLateFeeBundle: false
+          });
+        }
+      }
+      continue;
+    }
+
+    const combinedCents = nonZero.reduce((s, e) => s + e.cents, 0);
+    if (combinedCents === 0) continue;
+
+    let desc = first.item.description;
+    if (isLateFeeSignal && !/(juros|multa|iof|encargos|atrasad)/i.test(first.norm)) {
+      desc = `Encargos de atraso — ${first.item.description}`;
+    }
+    pass1Entries.push({
+      ...first,
+      idx: first.item.idx,
+      cents: combinedCents,
+      description: desc,
+      mergedCount: nonZero.length,
+      mergedAmounts: nonZero.map(e => fromCents(Math.abs(e.cents))),
+      isLateFeeBundle: isLateFeeSignal
+    });
+  }
+
+  // Pass 2: converte em transações e agrupa tarifas explícitas idênticas no mesmo dia
+  const mapped = pass1Entries.map(entry => {
+    const item = entry.item;
+    const isLateFeeBundle = Boolean(entry.isLateFeeBundle);
+    const merchantKey = cleanMerchantKey(entry.description);
+    const installment = (entry.kind === 'EXPENSE' && !isLateFeeBundle) ? detectInstallment(entry.description) : null;
+    const categoryId = entry.kind === 'EXPENSE'
+      ? (isLateFeeBundle ? 'taxas' : detectCategory(entry.description, merchantKey))
+      : 'outros';
+    const isSubscription = entry.kind === 'EXPENSE' && !isLateFeeBundle && !installment &&
+      (categoryId === 'assinaturas' || SUBSCRIPTION_KEYWORDS.some(k => entry.norm.includes(k)));
+    const id = `${stmt.id}#${entry.idx}`;
+
+    return {
+      id,
+      stmtId: stmt.id,
+      stmtLabel: label,
+      fitId: item.fitId,
+      date: item.date,
+      description: entry.description,
+      amount: fromCents(Math.abs(entry.cents)),
+      kind: entry.kind,
+      merchantKey,
+      installment,
+      categoryId,
+      isSubscription,
+      isPurchase: entry.kind === 'EXPENSE' && !isLateFeeBundle && !NON_PURCHASE_CATEGORIES.includes(categoryId),
+      tag: state.customTags[id] || '',
+      isDuplicate: false,
+      mergedCount: entry.mergedCount || 1,
+      mergedAmounts: entry.mergedAmounts || null,
+      isRoundingAdjustment: false,
+      roundingSignedCents: 0
+    };
+  });
+
+  const list = [];
+  const taxasGroupIndex = new Map();
+  for (const tx of mapped) {
+    if (tx.kind === 'EXPENSE' && tx.categoryId === 'taxas') {
+      const key = `${ymd(tx.date)}|${normalizeText(tx.description)}`;
+      if (taxasGroupIndex.has(key)) {
+        const target = list[taxasGroupIndex.get(key)];
+        const prevAmounts = target.mergedAmounts ? [...target.mergedAmounts] : [target.amount];
+        const nextAmounts = tx.mergedAmounts ? [...tx.mergedAmounts] : [tx.amount];
+        target.mergedAmounts = [...prevAmounts, ...nextAmounts];
+        target.mergedCount = target.mergedAmounts.length;
+        target.amount = fromCents(toCents(target.amount) + toCents(tx.amount));
+        continue;
+      }
+      taxasGroupIndex.set(key, list.length);
+    }
+    list.push(tx);
+  }
+
+  // Pass 3: concilia diferença de arredondamento do OFX do banco (1 a 50 centavos)
+  if (officialCents !== null && officialCents > 0 && list.some(t => t.kind === 'EXPENSE' || t.kind === 'REFUND')) {
+    const expCents = list.filter(t => t.kind === 'EXPENSE').reduce((s, t) => s + toCents(t.amount), 0);
+    const refCents = list.filter(t => t.kind === 'REFUND').reduce((s, t) => s + toCents(t.amount), 0);
+    const computedCents = Math.max(0, expCents - refCents);
+    const diffCents = officialCents - computedCents;
+    if (Math.abs(diffCents) >= 1 && Math.abs(diffCents) <= 50) {
+      const roundingId = `${stmt.id}#ofx-rounding`;
+      list.push({
+        id: roundingId,
         stmtId: stmt.id,
         stmtLabel: label,
-        fitId: item.fitId,
-        date: item.date,
-        description: item.description,
-        amount: Math.abs(raw),
-        kind,
-        merchantKey,
-        installment,
-        categoryId,
-        isSubscription,
-        isPurchase: kind === 'EXPENSE' && !NON_PURCHASE_CATEGORIES.includes(categoryId),
-        tag: state.customTags[id] || '',
-        isDuplicate: false
-      };
-    });
+        fitId: 'ofx-rounding',
+        date: stmt.endDate,
+        description: 'Ajuste de arredondamento do banco (OFX)',
+        amount: fromCents(Math.abs(diffCents)),
+        kind: diffCents > 0 ? 'EXPENSE' : 'REFUND',
+        merchantKey: 'ajuste de arredondamento do banco',
+        installment: null,
+        categoryId: diffCents > 0 ? 'taxas' : 'outros',
+        isSubscription: false,
+        isPurchase: false,
+        tag: state.customTags[roundingId] || '',
+        isDuplicate: false,
+        mergedCount: 1,
+        mergedAmounts: null,
+        isRoundingAdjustment: true,
+        roundingSignedCents: diffCents
+      });
+    }
+  }
 
-  // Possíveis duplicidades: mesmo estabelecimento e valor em até 2 dias
+  // Pass 4: possíveis duplicidades — mesmo estabelecimento e valor exato em até 2 dias
   const purchases = list.filter(t => t.isPurchase);
   for (let i = 0; i < purchases.length; i++) {
     for (let j = i + 1; j < purchases.length; j++) {
       const a = purchases[i];
       const b = purchases[j];
-      if (a.merchantKey === b.merchantKey && Math.abs(a.amount - b.amount) < 0.01 &&
+      if (a.merchantKey === b.merchantKey && toCents(a.amount) === toCents(b.amount) &&
         Math.abs(a.date - b.date) <= 2 * 86400000) {
         a.isDuplicate = b.isDuplicate = true;
       }
@@ -495,7 +766,7 @@ function buildTransactions(stmt) {
 }
 
 function computeMetrics(txs, ledgerBalance) {
-  const sum = arr => arr.reduce((s, t) => s + t.amount, 0);
+  const sum = arr => sumMoney(arr, t => t.amount);
   const expenses = txs.filter(t => t.kind === 'EXPENSE');
   const purchases = expenses.filter(t => t.isPurchase);
   const refunds = txs.filter(t => t.kind === 'REFUND');
@@ -508,26 +779,33 @@ function computeMetrics(txs, ledgerBalance) {
 
   const totalExpenses = sum(expenses);
   const totalRefunds = sum(refunds);
-  const computedTotal = Math.max(0, totalExpenses - totalRefunds);
+  const computedTotal = fromCents(Math.max(0, toCents(totalExpenses) - toCents(totalRefunds)));
   const hasOfficial = ledgerBalance !== null && ledgerBalance !== undefined;
-  const officialTotal = hasOfficial ? Math.abs(ledgerBalance) : computedTotal;
+  const officialTotal = hasOfficial ? roundMoney(Math.abs(ledgerBalance)) : computedTotal;
+  const roundingAdjustment = fromCents(
+    txs.filter(t => t.isRoundingAdjustment).reduce((s, t) => s + (t.roundingSignedCents || 0), 0)
+  );
 
   const byCategory = {};
   for (const t of expenses) {
-    byCategory[t.categoryId] = byCategory[t.categoryId] || { id: t.categoryId, total: 0, count: 0 };
-    byCategory[t.categoryId].total += t.amount;
+    byCategory[t.categoryId] = byCategory[t.categoryId] || { id: t.categoryId, totalCents: 0, count: 0 };
+    byCategory[t.categoryId].totalCents += toCents(t.amount);
     byCategory[t.categoryId].count += 1;
   }
-  const categories = Object.values(byCategory).sort((a, b) => b.total - a.total);
+  const categories = Object.values(byCategory)
+    .map(c => ({ id: c.id, total: fromCents(c.totalCents), count: c.count }))
+    .sort((a, b) => b.total - a.total);
 
   const merchantMap = {};
   for (const t of purchases) {
     const k = t.merchantKey || t.description;
-    merchantMap[k] = merchantMap[k] || { key: k, name: prettyMerchant(t.description), total: 0, count: 0, categoryId: t.categoryId };
-    merchantMap[k].total += t.amount;
+    merchantMap[k] = merchantMap[k] || { key: k, name: prettyMerchant(t.description), totalCents: 0, count: 0, categoryId: t.categoryId };
+    merchantMap[k].totalCents += toCents(t.amount);
     merchantMap[k].count += 1;
   }
-  const merchants = Object.values(merchantMap).sort((a, b) => b.total - a.total);
+  const merchants = Object.values(merchantMap)
+    .map(x => ({ key: x.key, name: x.name, total: fromCents(x.totalCents), count: x.count, categoryId: x.categoryId }))
+    .sort((a, b) => b.total - a.total);
   const maxPurchase = [...purchases].sort((a, b) => b.amount - a.amount)[0] || null;
   const smallPurchases = purchases.filter(t => t.amount <= 35);
 
@@ -542,12 +820,13 @@ function computeMetrics(txs, ledgerBalance) {
     totalDebt: sum(debt),
     totalInstallments: sum(installments),
     totalSubscriptions: sum(subscriptions),
-    nextMonthCommitted: installments.filter(t => t.installment.remaining >= 1).reduce((s, t) => s + t.amount, 0),
-    futureCommitted: installments.reduce((s, t) => s + t.amount * t.installment.remaining, 0),
+    nextMonthCommitted: sumMoney(installments.filter(t => t.installment.remaining >= 1), t => t.amount),
+    futureCommitted: fromCents(installments.reduce((s, t) => s + toCents(t.amount) * t.installment.remaining, 0)),
     computedTotal,
     hasOfficial,
     officialTotal,
-    reconciliationDiff: hasOfficial ? officialTotal - computedTotal : 0,
+    reconciliationDiff: hasOfficial ? fromCents(toCents(officialTotal) - toCents(computedTotal)) : 0,
+    roundingAdjustment,
     categories,
     merchants,
     maxPurchase,
@@ -575,12 +854,12 @@ function monthGroups(data) {
       key, date: d.stmt.refDate, label: monthLabel(d.stmt.refDate),
       total: 0, purchases: 0, fees: 0, debt: 0, byCat: {}, items: []
     };
-    g.total += d.m.officialTotal;
-    g.purchases += d.m.totalPurchases;
-    g.fees += d.m.totalFees;
-    g.debt += d.m.totalDebt;
+    g.total = fromCents(toCents(g.total) + toCents(d.m.officialTotal));
+    g.purchases = fromCents(toCents(g.purchases) + toCents(d.m.totalPurchases));
+    g.fees = fromCents(toCents(g.fees) + toCents(d.m.totalFees));
+    g.debt = fromCents(toCents(g.debt) + toCents(d.m.totalDebt));
     g.items.push(d);
-    for (const c of d.m.categories) g.byCat[c.id] = (g.byCat[c.id] || 0) + c.total;
+    for (const c of d.m.categories) g.byCat[c.id] = fromCents(toCents(g.byCat[c.id] || 0) + toCents(c.total));
   }
   return Object.values(map).sort((a, b) => a.key.localeCompare(b.key));
 }
@@ -756,9 +1035,11 @@ function renderStatement(d) {
 
   // KPIs
   const officialFoot = m.hasOfficial
-    ? (Math.abs(m.reconciliationDiff) >= 0.01
+    ? (Math.abs(toCents(m.reconciliationDiff)) >= 1
       ? `<span title="O valor informado pelo banco difere da soma dos lançamentos do arquivo">Dif. de ${fmtBRL(m.reconciliationDiff)} p/ soma dos itens</span>`
-      : `${icon('check', 12)} Confere com os lançamentos`)
+      : Math.abs(toCents(m.roundingAdjustment)) >= 1
+        ? `${icon('check', 12)} Confere com o banco (inclui ajuste OFX de ${fmtBRL(Math.abs(m.roundingAdjustment))})`
+        : `${icon('check', 12)} Confere com os lançamentos`)
     : 'Soma dos lançamentos';
 
   document.getElementById('kpi-grid').innerHTML = [
@@ -823,7 +1104,7 @@ function renderStatement(d) {
         <div class="donut-wrap">
           <div class="chart-box donut">
             <canvas id="chart-cat" aria-label="Gráfico de gastos por categoria"></canvas>
-            <div class="donut-center"><span>Total</span><strong class="num">${fmtCompact(m.totalExpenses)}</strong></div>
+            <div class="donut-center"><span>Total</span><strong class="num">${fmtDonutTotal(m.totalExpenses)}</strong></div>
           </div>
           <div class="legend" id="cat-legend"></div>
         </div>
@@ -912,6 +1193,19 @@ function statementInsights(d, prev) {
       text: `Mesmo valor e mesmo estabelecimento em datas próximas: ${names}. Confira se são compras diferentes.`
     });
   }
+  if (Math.abs(toCents(m.reconciliationDiff)) >= 1) {
+    out.push({
+      type: 'warn', icon: 'info',
+      title: `Diferença para o saldo do banco: ${fmtBRL(m.reconciliationDiff)}`,
+      text: `O valor oficial da fatura (${fmtBRL(m.officialTotal)}) difere da soma dos lançamentos presentes no OFX (${fmtBRL(m.computedTotal)}).`
+    });
+  } else if (Math.abs(toCents(m.roundingAdjustment)) >= 1) {
+    out.push({
+      type: 'info', icon: 'info',
+      title: `Ajuste automático de centavos: ${fmtBRL(Math.abs(m.roundingAdjustment))}`,
+      text: `O banco informou ${fmtBRL(m.officialTotal)} no saldo oficial e os itens do OFX somavam ${fmtBRL(fromCents(toCents(m.officialTotal) - toCents(m.roundingAdjustment)))}. Adicionamos a diferença de arredondamento para a conta bater.`
+    });
+  }
   if (m.totalDebt > 0 || m.totalFees > 0) {
     out.push({
       type: m.totalDebt > 0 || m.totalFees > 5 ? 'danger' : 'warn', icon: 'percent',
@@ -996,7 +1290,7 @@ function renderCategoryLegend(m) {
   el.innerHTML = m.categories.map(c => `
     <div class="legend-row ${state.categoryFilter === c.id ? 'active' : ''}" data-cat="${c.id}">
       <span class="legend-dot" style="background:${CATEGORIES[c.id].color}"></span>
-      <span class="legend-name">${CATEGORIES[c.id].name}</span>
+      <span class="legend-name" title="${escapeHtml(CATEGORIES[c.id].name)}">${CATEGORIES[c.id].name}</span>
       <span class="legend-val num">${fmtBRL(c.total)}</span>
       <span class="legend-pct num">${fmtPct((c.total / total) * 100)}</span>
     </div>`).join('') || '<div class="empty-msg">Sem gastos nesta fatura.</div>';
@@ -1037,7 +1331,7 @@ function renderBudget(value) {
 function renderOverview() {
   const data = overviewStatements();
   const groups = monthGroups(data);
-  const total = groups.reduce((s, g) => s + g.total, 0);
+  const total = sumMoney(groups, g => g.total);
   const avg = total / groups.length;
   const maxG = [...groups].sort((a, b) => b.total - a.total)[0];
   const last = groups[groups.length - 1];
@@ -1053,21 +1347,22 @@ function renderOverview() {
 
   // Totais por categoria no período
   const catTotals = {};
-  groups.forEach(g => Object.entries(g.byCat).forEach(([id, v]) => { catTotals[id] = (catTotals[id] || 0) + v; }));
+  groups.forEach(g => Object.entries(g.byCat).forEach(([id, v]) => { catTotals[id] = fromCents(toCents(catTotals[id] || 0) + toCents(v)); }));
   const catRank = Object.entries(catTotals).sort((a, b) => b[1] - a[1]);
-  const totalFeesAll = groups.reduce((s, g) => s + g.fees + g.debt, 0);
+  const totalFeesAll = sumMoney(groups, g => fromCents(toCents(g.fees) + toCents(g.debt)));
 
   // Projeção de parcelas: última fatura de cada cartão
   const latestByAccount = {};
   data.forEach(d => { latestByAccount[d.stmt.account || d.stmt.bank] = d; });
-  const projection = new Array(12).fill(0);
+  const projectionCents = new Array(12).fill(0);
   Object.values(latestByAccount).forEach(d => {
     d.m.installments.forEach(t => {
-      for (let j = 1; j <= Math.min(12, t.installment.remaining); j++) projection[j - 1] += t.amount;
+      for (let j = 1; j <= Math.min(12, t.installment.remaining); j++) projectionCents[j - 1] += toCents(t.amount);
     });
   });
+  const projection = projectionCents.map(fromCents);
   const projLen = Math.max(1, projection.reduce((n, v, i) => (v > 0 ? i + 1 : n), 0));
-  const projTotal = projection.reduce((s, v) => s + v, 0);
+  const projTotal = sumMoney(projection);
 
   // Recorrentes: mesmo estabelecimento em 2+ faturas (exceto parcelas e encargos)
   const rec = {};
@@ -1075,7 +1370,7 @@ function renderOverview() {
     d.m.purchases.filter(t => !t.installment).forEach(t => {
       const r = rec[t.merchantKey] = rec[t.merchantKey] || { name: prettyMerchant(t.description), stmts: new Set(), total: 0, count: 0, categoryId: t.categoryId };
       r.stmts.add(monthKey(d.stmt.refDate));
-      r.total += t.amount;
+      r.total = fromCents(toCents(r.total) + toCents(t.amount));
       r.count += 1;
     });
   });
@@ -1446,18 +1741,49 @@ function removePerson(name) {
   toast(`${name} removido(a).`);
 }
 
+function distributeCents(totalCents, count) {
+  const n = Math.max(1, count || 1);
+  const base = Math.floor(totalCents / n);
+  const rem = totalCents - base * n;
+  const shares = new Array(n);
+  for (let i = 0; i < n; i++) shares[i] = base + (i < rem ? 1 : 0);
+  return shares;
+}
+
 function getTxSplit(t) {
-  if (!t || t.kind !== 'EXPENSE') return { people: [], splitCount: 1, perPersonAmount: 0 };
+  if (!t || t.kind !== 'EXPENSE') {
+    return {
+      people: [],
+      splitCount: 1,
+      perPersonAmount: 0,
+      minShareAmount: 0,
+      sharesByPerson: {},
+      extraAmount: 0,
+      hasRemainder: false
+    };
+  }
   const raw = state.customAssignees[t.id];
   const rawPeople = raw && Array.isArray(raw.people)
     ? raw.people.map(p => String(p || '').trim()).filter(Boolean)
     : [];
   const people = rawPeople.length ? rawPeople : ['Eu'];
   const splitCount = Math.max(people.length, parseInt(raw?.splitCount, 10) || people.length, 1);
+  const slots = distributeCents(toCents(t.amount), splitCount);
+  const sharesByPerson = {};
+  people.forEach((pName, idx) => {
+    sharesByPerson[pName] = fromCents(slots[idx]);
+  });
+  const extraCents = slots.slice(people.length).reduce((s, c) => s + c, 0);
+  const maxSlot = slots[0] || 0;
+  const minSlot = slots[slots.length - 1] || 0;
   return {
     people,
     splitCount,
-    perPersonAmount: t.amount / splitCount
+    perPersonAmount: fromCents(maxSlot),
+    minShareAmount: fromCents(minSlot),
+    sharesByPerson,
+    extraAmount: fromCents(extraCents),
+    hasRemainder: maxSlot !== minSlot
   };
 }
 
@@ -1512,37 +1838,41 @@ function computePeopleBreakdown(txList = currentTransactions()) {
 
   state.people.forEach(p => ensureBucket(p));
 
-  let totalExpenses = 0;
+  let totalExpensesCents = 0;
   expenses.forEach(t => {
-    totalExpenses += t.amount;
+    totalExpensesCents += toCents(t.amount);
     const split = getTxSplit(t);
     const isShared = split.splitCount > 1;
 
     split.people.forEach(pName => {
+      const shareAmt = split.sharesByPerson[pName] ?? split.perPersonAmount;
+      const shareCents = toCents(shareAmt);
       const bucket = ensureBucket(pName);
       if (isShared) {
         bucket.sharedCount += 1;
-        bucket.sharedAmount += split.perPersonAmount;
+        bucket.sharedAmount = fromCents(toCents(bucket.sharedAmount) + shareCents);
       } else {
         bucket.exclusiveCount += 1;
-        bucket.exclusiveAmount += split.perPersonAmount;
+        bucket.exclusiveAmount = fromCents(toCents(bucket.exclusiveAmount) + shareCents);
       }
       bucket.totalCount += 1;
-      bucket.totalAmount += split.perPersonAmount;
-      bucket.items.push({ tx: t, share: split.perPersonAmount, split, extraShares: 1 });
+      bucket.totalAmount = fromCents(toCents(bucket.totalAmount) + shareCents);
+      bucket.items.push({ tx: t, share: shareAmt, split, extraShares: 1 });
     });
 
     if (split.splitCount > split.people.length) {
       const extraShares = split.splitCount - split.people.length;
-      const shareAmt = split.perPersonAmount * extraShares;
+      const shareAmt = split.extraAmount;
+      const shareCents = toCents(shareAmt);
       const bucket = ensureBucket('Outras pessoas (divisão manual)', true);
       bucket.sharedCount += 1;
-      bucket.sharedAmount += shareAmt;
+      bucket.sharedAmount = fromCents(toCents(bucket.sharedAmount) + shareCents);
       bucket.totalCount += 1;
-      bucket.totalAmount += shareAmt;
+      bucket.totalAmount = fromCents(toCents(bucket.totalAmount) + shareCents);
       bucket.items.push({ tx: t, share: shareAmt, split, extraShares });
     }
   });
+  const totalExpenses = fromCents(totalExpensesCents);
 
   const rows = Object.values(map).map(p => {
     const catMap = {};
@@ -1558,7 +1888,7 @@ function computePeopleBreakdown(txList = currentTransactions()) {
         };
       }
       catMap[cid].count += 1;
-      catMap[cid].amount += share;
+      catMap[cid].amount = fromCents(toCents(catMap[cid].amount) + toCents(share));
       catMap[cid].itemLabels.add(prettyMerchant(tx.description));
     });
 
@@ -1594,8 +1924,8 @@ function computePeopleBreakdown(txList = currentTransactions()) {
 
 function reimbursableShare(t) {
   if (t.kind !== 'EXPENSE') return 0;
-  if (t.tag === 'reembolsavel') return t.amount;
-  if (t.tag === 'dividido') return t.amount * 0.5;
+  if (t.tag === 'reembolsavel') return roundMoney(t.amount);
+  if (t.tag === 'dividido') return fromCents(Math.round(toCents(t.amount) / 2));
   return 0;
 }
 
@@ -1659,7 +1989,7 @@ function copyPeopleSummaryWhatsApp() {
   }
 
   if (reimbItems.length) {
-    const totalShare = reimbItems.reduce((s, t) => s + reimbursableShare(t), 0);
+    const totalShare = sumMoney(reimbItems, reimbursableShare);
     lines.push('', '*Itens marcados como reembolsáveis / 50%:*');
     reimbItems.forEach(t => {
       const share = reimbursableShare(t);
@@ -1699,10 +2029,10 @@ function renderReimbursementCard() {
   const reimbItems = getReimbursementItems();
   const fullItems = reimbItems.filter(t => t.tag === 'reembolsavel');
   const halfItems = reimbItems.filter(t => t.tag === 'dividido');
-  const fullTotal = fullItems.reduce((s, t) => s + t.amount, 0);
-  const halfGross = halfItems.reduce((s, t) => s + t.amount, 0);
-  const halfShare = halfGross * 0.5;
-  const totalShare = fullTotal + halfShare;
+  const fullTotal = sumMoney(fullItems, t => t.amount);
+  const halfGross = sumMoney(halfItems, t => t.amount);
+  const halfShare = sumMoney(halfItems, reimbursableShare);
+  const totalShare = fromCents(toCents(fullTotal) + toCents(halfShare));
 
   const peopleBadges = state.people.map(p => {
     const isMe = normalizeText(p) === 'eu';
@@ -1713,8 +2043,8 @@ function renderReimbursementCard() {
       </span>`;
   }).join('');
 
-  const sumExclusive = breakdown.rows.reduce((s, p) => s + p.exclusiveAmount, 0);
-  const sumShared = breakdown.rows.reduce((s, p) => s + p.sharedAmount, 0);
+  const sumExclusive = sumMoney(breakdown.rows, p => p.exclusiveAmount);
+  const sumShared = sumMoney(breakdown.rows, p => p.sharedAmount);
 
   const personRowsHtml = breakdown.rows.map(p => {
     const topItems = [...p.items]
@@ -1906,7 +2236,7 @@ function renderSearchSpotlight(list) {
 
   const expenses = list.filter(t => t.kind === 'EXPENSE');
   const pool = expenses.length ? expenses : list;
-  const total = expenses.reduce((s, t) => s + t.amount, 0);
+  const total = sumMoney(expenses, t => t.amount);
   const count = expenses.length;
   const avg = count ? total / count : 0;
   const maxItem = pool.length ? [...pool].sort((a, b) => b.amount - a.amount)[0] : null;
@@ -1923,7 +2253,7 @@ function renderSearchSpotlight(list) {
     if (matches.length) {
       const mk = monthKey(d.stmt.refDate);
       monthMap[mk] = monthMap[mk] || { key: mk, label: monthLabel(d.stmt.refDate), total: 0, count: 0 };
-      monthMap[mk].total += matches.reduce((s, t) => s + t.amount, 0);
+      monthMap[mk].total = fromCents(toCents(monthMap[mk].total) + toCents(sumMoney(matches, t => t.amount)));
       monthMap[mk].count += matches.length;
     }
   });
@@ -2080,7 +2410,9 @@ function syncRowSplitCell(cell, tx) {
       meta.className = 'split-meta num';
       cell.appendChild(meta);
     }
-    meta.textContent = `÷ ${split.splitCount} · ${fmtBRL(split.perPersonAmount)} cada`;
+    meta.textContent = split.hasRemainder
+      ? `÷ ${split.splitCount} · ${fmtBRL(split.perPersonAmount)} / ${fmtBRL(split.minShareAmount)}`
+      : `÷ ${split.splitCount} · ${fmtBRL(split.perPersonAmount)} cada`;
   } else if (meta) {
     meta.remove();
   }
@@ -2173,7 +2505,7 @@ function renderTable() {
   renderSearchSpotlight(list);
   ensurePeopleList();
   const showStmt = state.activeId === 'ALL';
-  const expenseSum = list.filter(t => t.kind === 'EXPENSE').reduce((s, t) => s + t.amount, 0);
+  const expenseSum = sumMoney(list.filter(t => t.kind === 'EXPENSE'), t => t.amount);
   document.getElementById('table-summary').textContent =
     `${list.length} ${list.length === 1 ? 'lançamento' : 'lançamentos'} · gastos ${fmtBRL(expenseSum)}`;
 
@@ -2193,6 +2525,13 @@ function renderTable() {
     if (t.installment) badges.push(`<span class="badge badge-warn">Parcela ${t.installment.current}/${t.installment.total}</span>`);
     if (t.isSubscription) badges.push('<span class="badge badge-info">Assinatura</span>');
     if (t.isDuplicate) badges.push('<span class="badge badge-danger">Possível duplicidade</span>');
+    if (t.mergedCount >= 2) {
+      const breakdownTxt = (t.mergedAmounts || []).map(fmtBRL).join(' + ');
+      badges.push(`<span class="badge badge-info" title="${escapeHtml(`Agrupado de ${t.mergedCount} lançamentos do OFX${breakdownTxt ? `: ${breakdownTxt}` : ''}`)}">${t.mergedCount} agrupados</span>`);
+    }
+    if (t.isRoundingAdjustment) {
+      badges.push('<span class="badge badge-info" title="Diferença de centavos entre a soma dos itens do OFX e o saldo oficial da fatura">Ajuste OFX</span>');
+    }
     if (t.kind === 'REFUND') badges.push('<span class="badge badge-success">Estorno / crédito</span>');
     if (t.kind === 'PAYMENT') badges.push('<span class="badge">Pagamento</span>');
     if (t.kind === 'CARRYOVER') badges.push('<span class="badge">Saldo anterior · fora do total</span>');
@@ -2218,7 +2557,7 @@ function renderTable() {
               <input type="number" class="split-count-input num" min="1" max="50" value="${split.splitCount}" data-split-count="${escapeHtml(t.id)}" aria-label="Em quantas pessoas dividir" />
             </label>
           </div>
-          ${split.splitCount > 1 ? `<div class="split-meta num">÷ ${split.splitCount} · ${fmtBRL(split.perPersonAmount)} cada</div>` : ''}
+          ${split.splitCount > 1 ? `<div class="split-meta num">${split.hasRemainder ? `÷ ${split.splitCount} · ${fmtBRL(split.perPersonAmount)} / ${fmtBRL(split.minShareAmount)}` : `÷ ${split.splitCount} · ${fmtBRL(split.perPersonAmount)} cada`}</div>` : ''}
         </div>`;
     }
 
@@ -2320,7 +2659,7 @@ function speak(text, btnId) {
 function speakAll() {
   const list = filteredTransactions().filter(t => t.kind === 'EXPENSE');
   if (!list.length) return speak('Não há gastos na lista atual.');
-  const total = list.reduce((s, t) => s + t.amount, 0);
+  const total = sumMoney(list, t => t.amount);
   const lines = [`São ${list.length} gastos, somando ${fmtBRL(total)}.`];
   list.forEach((t, i) => lines.push(`${i + 1}: ${fmtDayMonth(t.date)}, ${prettyMerchant(t.description)}, ${fmtBRL(t.amount)}.`));
   speak(lines.join(' '), 'btn-speak-all');
@@ -2387,7 +2726,7 @@ function exportCSV() {
       money(signedForInvoice(t)), countsInTotal(t) ? 'Sim' : 'Não'
     ].join(';');
   });
-  const total = list.filter(countsInTotal).reduce((s, t) => s + signedForInvoice(t), 0);
+  const total = sumMoney(list.filter(countsInTotal), signedForInvoice);
   rows.push('');
   rows.push([q('TOTAL (gastos − estornos)'), '', '', '', '', '', '', '', '', '', '', money(total), ''].join(';'));
 
@@ -2426,18 +2765,20 @@ function loadScript(src, globalName) {
 
 function aggregateMetrics(list) {
   const keys = ['officialTotal', 'computedTotal', 'totalPurchases', 'totalDebt', 'totalFees', 'totalRefunds',
-    'totalPayments', 'totalCarryover', 'nextMonthCommitted', 'futureCommitted', 'totalSubscriptions'];
+    'totalPayments', 'totalCarryover', 'nextMonthCommitted', 'futureCommitted', 'totalSubscriptions', 'roundingAdjustment'];
   const out = {};
-  keys.forEach(k => { out[k] = list.reduce((s, d) => s + d.m[k], 0); });
+  keys.forEach(k => { out[k] = sumMoney(list, d => d.m[k]); });
   out.purchasesCount = list.reduce((s, d) => s + d.m.purchases.length, 0);
   out.hasOfficial = list.every(d => d.m.hasOfficial);
   const cats = {};
   list.forEach(d => d.m.categories.forEach(c => {
-    cats[c.id] = cats[c.id] || { id: c.id, total: 0, count: 0 };
-    cats[c.id].total += c.total;
+    cats[c.id] = cats[c.id] || { id: c.id, totalCents: 0, count: 0 };
+    cats[c.id].totalCents += toCents(c.total);
     cats[c.id].count += c.count;
   }));
-  out.categories = Object.values(cats).sort((a, b) => b.total - a.total);
+  out.categories = Object.values(cats)
+    .map(c => ({ id: c.id, total: fromCents(c.totalCents), count: c.count }))
+    .sort((a, b) => b.total - a.total);
   return out;
 }
 
@@ -2512,8 +2853,8 @@ async function buildWorkbook() {
   line('Juros, multas, tarifas e IOF', agg.totalFees);
   if (agg.totalRefunds > 0) line('(−) Estornos e créditos', -agg.totalRefunds);
   line('= Soma dos lançamentos', agg.computedTotal, { bold: true });
-  if (agg.hasOfficial && Math.abs(agg.officialTotal - agg.computedTotal) >= 0.01) {
-    line('Diferença entre o valor do banco e a soma dos itens', agg.officialTotal - agg.computedTotal, { muted: true });
+  if (agg.hasOfficial && Math.abs(toCents(agg.officialTotal) - toCents(agg.computedTotal)) >= 1) {
+    line('Diferença entre o valor do banco e a soma dos itens', fromCents(toCents(agg.officialTotal) - toCents(agg.computedTotal)), { muted: true });
   }
   r += 1;
   section('Informações complementares');
@@ -2539,7 +2880,7 @@ async function buildWorkbook() {
   const catStart = r;
   const catEnd = r + agg.categories.length - 1;
   const catTotalRow = catEnd + 1;
-  const catSum = agg.categories.reduce((s, c) => s + c.total, 0);
+  const catSum = sumMoney(agg.categories, c => c.total);
   agg.categories.forEach((c, i) => {
     const row = rs.getRow(r);
     row.getCell(1).value = CATEGORIES[c.id].name;
@@ -2613,9 +2954,9 @@ async function buildWorkbook() {
     const row = rs.getRow(r);
     row.getCell(1).value = 'Total';
     row.getCell(2).value = { formula: `SUM(B${pStart}:B${pEnd})`, result: peopleResumo.rows.reduce((s, p) => s + p.totalCount, 0) };
-    row.getCell(3).value = { formula: `SUM(C${pStart}:C${pEnd})`, result: peopleResumo.rows.reduce((s, p) => s + p.exclusiveAmount, 0) };
+    row.getCell(3).value = { formula: `SUM(C${pStart}:C${pEnd})`, result: sumMoney(peopleResumo.rows, p => p.exclusiveAmount) };
     row.getCell(3).numFmt = MONEY;
-    row.getCell(4).value = { formula: `SUM(D${pStart}:D${pEnd})`, result: peopleResumo.rows.reduce((s, p) => s + p.sharedAmount, 0) };
+    row.getCell(4).value = { formula: `SUM(D${pStart}:D${pEnd})`, result: sumMoney(peopleResumo.rows, p => p.sharedAmount) };
     row.getCell(4).numFmt = MONEY;
     row.getCell(5).value = { formula: `SUM(E${pStart}:E${pEnd})`, result: pSum };
     row.getCell(5).numFmt = MONEY;
@@ -2714,7 +3055,7 @@ async function buildWorkbook() {
     row.getCell(1).value = 'Total';
     ['D', 'E', 'F'].forEach((col, i) => {
       const key = ['officialTotal', 'totalPurchases', null][i];
-      const result = key ? agg[key] : agg.totalFees + agg.totalDebt;
+      const result = key ? agg[key] : fromCents(toCents(agg.totalFees) + toCents(agg.totalDebt));
       row.getCell(4 + i).value = { formula: `SUM(${col}${fStart}:${col}${r - 1})`, result };
       row.getCell(4 + i).numFmt = MONEY;
     });
@@ -2800,8 +3141,8 @@ async function buildWorkbook() {
   {
     const row = ps.getRow(pr);
     row.getCell(1).value = 'Total';
-    row.getCell(2).value = { formula: `SUM(B${psStart}:B${psEnd})`, result: listBreakdown.rows.reduce((s, p) => s + p.exclusiveAmount, 0) };
-    row.getCell(3).value = { formula: `SUM(C${psStart}:C${psEnd})`, result: listBreakdown.rows.reduce((s, p) => s + p.sharedAmount, 0) };
+    row.getCell(2).value = { formula: `SUM(B${psStart}:B${psEnd})`, result: sumMoney(listBreakdown.rows, p => p.exclusiveAmount) };
+    row.getCell(3).value = { formula: `SUM(C${psStart}:C${psEnd})`, result: sumMoney(listBreakdown.rows, p => p.sharedAmount) };
     row.getCell(4).value = { formula: `SUM(D${psStart}:D${psEnd})`, result: listBreakdown.totalExpenses };
     row.getCell(5).value = { formula: `SUM(E${psStart}:E${psEnd})`, result: listBreakdown.totalExpenses ? 1 : 0 };
     row.getCell(2).numFmt = MONEY;
@@ -3023,7 +3364,7 @@ async function buildWorkbook() {
   const lastData = list.length + 1;
   ws.autoFilter = { from: 'A1', to: `M${lastData}` };
 
-  const totalExpected = list.filter(countsInTotal).reduce((s, t) => s + signedForInvoice(t), 0);
+  const totalExpected = sumMoney(list.filter(countsInTotal), signedForInvoice);
   const addTotal = (label, formula, result, opts = {}) => {
     const row = ws.addRow([]);
     ws.mergeCells(`A${row.number}:K${row.number}`);
@@ -3048,7 +3389,7 @@ async function buildWorkbook() {
     }
   }
   addTotal('Soma das linhas visíveis (acompanha o filtro do Excel)', `SUBTOTAL(109,L2:L${lastData})`,
-    list.reduce((s, t) => s + signedForInvoice(t), 0), { light: true });
+    sumMoney(list, signedForInvoice), { light: true });
 
   if (filtersActive()) {
     const row = ws.addRow([]);
@@ -3107,7 +3448,7 @@ async function handleFiles(fileList) {
       const parsed = parseOfx(await decodeFile(file));
       if (!parsed.items.length) throw new Error('Sem lançamentos');
       const stmt = createStatement(parsed, file.name);
-      const i = state.statements.findIndex(s => s.id === stmt.id);
+      const i = findMatchingStatementIndex(state.statements, stmt);
       if (i >= 0) { state.statements[i] = stmt; updated++; } else { state.statements.push(stmt); added++; }
       lastId = stmt.id;
     } catch (_) {
@@ -3277,7 +3618,6 @@ document.addEventListener('DOMContentLoaded', () => {
   // Arrastar e soltar em qualquer lugar da página
   const dz = document.getElementById('dropzone');
   dz.addEventListener('click', e => { if (!e.target.closest('label, button')) input.click(); });
-  dz.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
   ['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('dragover'); }));
   ['dragleave', 'drop'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' || !e.relatedTarget) dz.classList.remove('dragover'); }));
   document.addEventListener('drop', e => { if (e.dataTransfer && e.dataTransfer.files.length) handleFiles(e.dataTransfer.files); });
